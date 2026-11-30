@@ -36,45 +36,11 @@
     telegraf_remove:
       changed: false
 
-- name: "Remove Telegraf with old or disabled version (RedHat offline)"
-  # Same rationale as the offline install: rpm avoids yum/dnf repository
-  # refreshes on hosts with no usable repos.
-  command: rpm -e telegraf
-  register: telegraf_remove_rpm
-  changed_when: telegraf_remove_rpm.rc == 0
-  failed_when: >-
-    telegraf_remove_rpm.rc != 0
-    and ('is not installed' not in (telegraf_remove_rpm.stderr | default('')))
-  become: yes
-  when:
-    - ansible_os_family == "RedHat"
-    - telegraf_agent_package_method == "offline"
-    - not telegraf_agent_docker
-    - telegraf_bin.stat.exists | bool
-    - >
-      (
-        telegraf_agent_disable_version is not none
-        and telegraf_agent_disable_version | length > 0
-        and telegraf_current_version.stdout | default('') | regex_search(telegraf_agent_disable_version)
-      ) or (
-        telegraf_agent_package_state == "latest"
-      )
-
-- name: "Record Telegraf removal via rpm"
-  set_fact:
-    telegraf_remove:
-      changed: true
-  when:
-    - telegraf_remove_rpm is defined
-    - telegraf_remove_rpm is changed
-
+# detect-os records the low-level tool in offline_package_tool. dpkg/rpm do
+# not refresh repositories. If that removal fails, fall back to the system
+# package manager, which can resolve dependencies.
 - name: "Remove Telegraf with old or disabled version"
-  package:
-    name: telegraf
-    state: absent
-  register: telegraf_remove_pkg
   when:
-    - not (ansible_os_family == "RedHat" and telegraf_agent_package_method == "offline")
     - ansible_os_family != "Windows"
     - not telegraf_agent_docker
     - telegraf_bin.stat.exists | bool
@@ -86,13 +52,60 @@
       ) or (
         telegraf_agent_package_state == "latest"
       )
+  block:
+    - name: "Remove Telegraf with dpkg or rpm"
+      command:
+        argv: "{{ ['dpkg', '-r', 'telegraf'] if (offline_package_tool == 'dpkg') else ['rpm', '-e', 'telegraf'] }}"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      register: telegraf_remove_native
+      changed_when: >-
+        telegraf_remove_native.rc == 0
+        and "isn't installed" not in (telegraf_remove_native.stderr | default(''))
+        and 'is not installed' not in (telegraf_remove_native.stderr | default(''))
+      failed_when: >-
+        telegraf_remove_native.rc != 0
+        and "isn't installed" not in (telegraf_remove_native.stderr | default(''))
+        and 'is not installed' not in (telegraf_remove_native.stderr | default(''))
+      become: yes
+      when: offline_package_tool | default('') in ['dpkg', 'rpm']
 
-- name: "Record Telegraf removal via package manager"
-  set_fact:
-    telegraf_remove: "{{ telegraf_remove_pkg }}"
-  when:
-    - telegraf_remove_pkg is defined
-    - telegraf_remove_pkg is changed
+    - name: "Record Telegraf removal via dpkg or rpm"
+      set_fact:
+        telegraf_remove:
+          changed: true
+      when:
+        - telegraf_remove_native is defined
+        - telegraf_remove_native is changed
+
+    - name: "Remove Telegraf with the system package manager"
+      package:
+        name: telegraf
+        state: absent
+      register: telegraf_remove_pkg
+      become: yes
+      when: offline_package_tool | default('') not in ['dpkg', 'rpm']
+
+    - name: "Record Telegraf removal via package manager"
+      set_fact:
+        telegraf_remove: "{{ telegraf_remove_pkg }}"
+      when:
+        - telegraf_remove_pkg is defined
+        - telegraf_remove_pkg is changed
+  rescue:
+    - name: "Remove Telegraf with the system package manager"
+      package:
+        name: telegraf
+        state: absent
+      register: telegraf_remove_pkg
+      become: yes
+
+    - name: "Record Telegraf removal via package manager"
+      set_fact:
+        telegraf_remove: "{{ telegraf_remove_pkg }}"
+      when:
+        - telegraf_remove_pkg is defined
+        - telegraf_remove_pkg is changed
 
 - name: "Install on RedHat"
   include_tasks: "RedHat.yml"

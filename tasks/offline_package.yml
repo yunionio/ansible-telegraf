@@ -5,9 +5,10 @@
 # of being composed from telegraf_agent_version/telegraf_agent_version_patch.
 #
 # The directory only exists on the control node (it is shipped inside the
-# ansibleserver image), so the lookup is delegated to localhost; without
-# delegate_to the find module would run on the managed host and fail with
-# "'/opt/yunion/ansible-install-pkg' is not a directory".
+# ansibleserver image). delegate_to localhost is not enough when the inventory
+# itself contains a host named localhost: Ansible then uses that host's SSH
+# connection and looks for the packages on the managed machine. Force a local
+# connection so the lookup always runs on the control node.
 
 - name: "Offline | Set the package file pattern for Debian"
   set_fact:
@@ -37,6 +38,10 @@
     recurse: no
   delegate_to: localhost
   become: false
+  vars:
+    ansible_connection: local
+    ansible_host: 127.0.0.1
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
   register: telegraf_agent_package_lookup
 
 - name: "Offline | Fail when no telegraf package is found"
